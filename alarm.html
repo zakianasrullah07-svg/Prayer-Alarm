@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0F2623">
+  <title>Namaz Alarm</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    :root{
+      --bg:#0F2623; --surface:#163631; --line:#2A524B; --text:#EFE6D0;
+      --dim:#93ADA4; --brass:#D4A64A; --ink:#10201D; --radius:10px;
+    }
+    *{box-sizing:border-box}
+    html,body{margin:0;height:100%;background:var(--bg);color:var(--text)}
+    body{font-family:'Instrument Sans',system-ui,sans-serif;font-size:15px;line-height:1.5}
+    button{font:inherit;color:inherit}
+    :focus-visible{outline:2px solid var(--brass);outline-offset:2px}
+
+    .card{min-height:100%;max-width:420px;margin:0 auto;padding:14px 18px 16px;display:flex;flex-direction:column}
+    .top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+    .place{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .pill{
+      flex:none;font-size:12.5px;line-height:1.5;padding:2px 10px;border-radius:999px;
+      border:1px solid var(--line);color:var(--dim);white-space:nowrap
+    }
+    .pill.ok{color:var(--brass);border-color:var(--brass)}
+
+    .mid{flex:1;display:flex;flex-direction:column;justify-content:center;text-align:center;padding:12px 0}
+    .eyebrow{margin:0;color:var(--dim);font-size:14px}
+    h1{margin:2px 0 0;font-family:'Fraunces',Georgia,serif;font-weight:600;font-size:32px;line-height:1.3;letter-spacing:-.01em}
+    .at{margin:0;color:var(--brass);font-weight:600;font-size:18px;font-variant-numeric:tabular-nums}
+    .count{
+      font-weight:500;font-variant-numeric:tabular-nums;letter-spacing:-.03em;line-height:1.1;
+      font-size:clamp(46px,15vw,62px);margin:8px 0 6px
+    }
+    .status{margin:0;min-height:2.9em;color:var(--dim);font-size:13.5px}
+    .status.alert{color:var(--brass);font-weight:600}
+
+    .btns{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+    .btns button{
+      min-height:44px;padding:4px 6px;background:transparent;border:1px solid var(--line);
+      border-radius:var(--radius);cursor:pointer;font-size:14px;font-weight:500;
+      transition:background .15s,border-color .15s
+    }
+    .btns button:hover:not(:disabled){background:var(--surface)}
+    .btns button:disabled{opacity:.4;cursor:default}
+    .btns button.on{border-color:var(--brass);color:var(--brass)}
+    .btns button.ringing{background:var(--brass);border-color:var(--brass);color:var(--ink)}
+    .hint{margin:12px 0 0;color:var(--dim);font-size:12.5px;line-height:1.5;text-align:center}
+    @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <header class="top">
+      <span id="place" class="place">Waiting for settings…</span>
+      <span id="soundPill" class="pill">Tap once to enable sound</span>
+    </header>
+
+    <section class="mid">
+      <p class="eyebrow">Next prayer</p>
+      <h1 id="name">—</h1>
+      <p id="at" class="at">&nbsp;</p>
+      <div id="count" class="count" dir="ltr">--:--:--</div>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <div class="btns">
+      <button id="mute" type="button">Mute</button>
+      <button id="snooze" type="button" disabled>Snooze 5 min</button>
+      <button id="test" type="button">Test Sound</button>
+    </div>
+    <p id="hint" class="hint">Keep this small window open. It rings on time even when the Free4Talk app panel is hidden.</p>
+  </main>
+
+<script>
+(() => {
+  'use strict';
+
+  const ORDER = ['Fajr', 'Sunrise', 'Dhuhr', 'Asr', 'Maghrib', 'Isha'];
+  const PRAYERS = ['Fajr', 'Dhuhr', 'Asr', 'Maghrib', 'Isha'];
+  const GRACE_MS = 120000;     // an alarm still rings if the page woke up at most 2 min late
+  const SNOOZE_MIN = 5;
+  const $ = (s) => document.querySelector(s);
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+  };
+  const pad = (n) => String(n).padStart(2, '0');
+  const startMs = Date.now();
+
+  /* ---------- state: URL params (from the app) > own saved copy ---------- */
+  let st = store.get('ntp:state', null);
+
+  function validTz(tz) {
+    try { new Intl.DateTimeFormat('en', { timeZone: tz }); return tz; }
+    catch { return Intl.DateTimeFormat().resolvedOptions().timeZone; }
+  }
+  function timesFrom(list) {
+    if (!list) return null;
+    const a = list.split(',').map(Number);
+    if (a.length < 6 || a.some((x) => !isFinite(x))) return null;
+    const o = {}; ORDER.forEach((n, i) => { o[n] = a[i]; });
+    return o;
+  }
+  (function seedFromUrl() {
+    const q = new URLSearchParams(location.search);
+    const lat = q.get('lat'), lng = q.get('lng');
+    if (!lat || !lng || !isFinite(+lat) || !isFinite(+lng)) return; // e.g. opened before the app had a city: wait for the postMessage state
+    st = {
+      place: { label: q.get('label') || 'My location', lat: +q.get('lat'), lng: +q.get('lng'), tz: validTz(q.get('tz')) },
+      method: +q.get('m') || 1,
+      school: q.get('s') === '1' ? 1 : 0,
+      notify: q.get('n') !== '0',
+      delay: +q.get('d') || 10,
+      ymd: q.get('ymd') || null,
+      today: timesFrom(q.get('t')),
+      tomorrow: timesFrom(q.get('u'))
+    };
+    persist();
+    try { history.replaceState(null, '', location.pathname); } catch {}
+  })();
+
+  function persist() { store.set('ntp:state', st); }
+
+  /* ---------- sync with the app iframe (postMessage + BroadcastChannel) ---------- */
+  const bc = (typeof BroadcastChannel !== 'undefined') ? new BroadcastChannel('nt-sync') : null;
+  // same-origin opener: never use '*' (an opaque origin, e.g. a sandbox-inherited window, can only be addressed with '*')
+  const msgOrigin = () => (location.origin && location.origin !== 'null') ? location.origin : '*';
+  function send(msg) {
+    try { if (bc) bc.postMessage(msg); } catch {}
+    try { if (window.opener && !window.opener.closed) window.opener.postMessage(msg, msgOrigin()); } catch {}
+  }
+  function onMsg(m) {
+    if (!m || typeof m !== 'object') return;
+    if (m.type === 'state' && m.place && isFinite(m.place.lat) && isFinite(m.place.lng)) {
+      st = {
+        place: { label: m.place.label || 'My location', lat: +m.place.lat, lng: +m.place.lng, tz: validTz(m.place.tz) },
+        method: +m.method || 1, school: m.school ? 1 : 0, notify: !!m.notify, delay: +m.delay || 10,
+        ymd: m.ymd || null, today: m.today || null, tomorrow: m.tomorrow || null
+      };
+      persist(); render();
+    } else if (m.type === 'notify') {
+      if (!st) return;
+      st.notify = !!m.value;
+      if (!st.notify) stopSound();
+      persist(); render();
+    }
+  }
+  addEventListener('message', (e) => {
+    if (e.origin !== location.origin) return;
+    if (window.opener && e.source && e.source !== window.opener) return;
+    onMsg(e.data);
+  });
+  if (bc) bc.onmessage = (e) => onMsg(e.data);
+
+  /* ---------- time helpers (wall clock, in the selected city's timezone) ---------- */
+  function parts(tz, ms) {
+    const p = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz, year:'numeric', month:'2-digit', day:'2-digit',
+      hour:'2-digit', minute:'2-digit', second:'2-digit', hourCycle:'h23'
+    }).formatToParts(new Date(ms));
+    const g = (t) => +p.find((x) => x.type === t).value;
+    return { y:g('year'), mo:g('month'), d:g('day'), h:g('hour'), mi:g('minute'), s:g('second') };
+  }
+  function clock(tz) {
+    const q = parts(tz, Date.now());
+    return { ymd:`${q.y}-${pad(q.mo)}-${pad(q.d)}`, sec:q.h * 3600 + q.mi * 60 + q.s };
+  }
+  function addDay(ymd, n) {
+    const [y, m, d] = ymd.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+  }
+  function offsetMs(tz, ms) {
+    const q = parts(tz, ms);
+    return Date.UTC(q.y, q.mo - 1, q.d, q.h, q.mi, q.s) - Math.floor(ms / 1000) * 1000;
+  }
+  const epochMemo = new Map();
+  // exact epoch milliseconds of "ymd at sec-of-day" in the city's timezone
+  function epochOf(ymd, sec, tz) {
+    const key = `${ymd}|${sec}|${tz}`;
+    if (epochMemo.has(key)) return epochMemo.get(key);
+    const [y, m, d] = ymd.split('-').map(Number);
+    const guess = Date.UTC(y, m - 1, d) + sec * 1000;
+    const e = guess - offsetMs(tz, guess - offsetMs(tz, guess));
+    if (epochMemo.size > 200) epochMemo.clear();
+    epochMemo.set(key, e);
+    return e;
+  }
+  function fmt(sec) {
+    sec = ((sec % 86400) + 86400) % 86400;
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+    return `${h % 12 || 12}:${pad(m)} ${h < 12 ? 'AM' : 'PM'}`;
+  }
+  const hms = (s) => `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
+
+  /* ---------- prayer data (refreshes itself, so it works without the app) ---------- */
+  const toSec = (s) => { const m = /(\d{1,2}):(\d{2})/.exec(s); return +m[1] * 3600 + +m[2] * 60; };
+  async function fetchDay(ymd) {
+    const p = st.place;
+    const url = `https://api.aladhan.com/v1/timings/${ymd.split('-').reverse().join('-')}?latitude=${p.lat}&longitude=${p.lng}&method=${st.method}&school=${st.school}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const d = (await res.json()).data;
+    const times = {}; ORDER.forEach((n) => { times[n] = toSec(d.timings[n]); });
+    return { times, tz: d.meta && d.meta.timezone };
+  }
+  let fetching = false, lastTry = 0;
+  async function ensureDay() {
+    if (fetching || !st || Date.now() - lastTry < 20000) return;
+    fetching = true; lastTry = Date.now();
+    try {
+      const c = clock(st.place.tz);
+      if (st.ymd !== c.ymd || !st.today) {
+        if (st.tomorrow && st.ymd && addDay(st.ymd, 1) === c.ymd) {
+          st.today = st.tomorrow; st.ymd = c.ymd; st.tomorrow = null;
+        } else {
+          const d = await fetchDay(c.ymd);
+          st.today = d.times; st.ymd = c.ymd; st.tomorrow = null;
+          if (d.tz && d.tz !== st.place.tz) st.place.tz = validTz(d.tz);
+        }
+        persist();
+      }
+      if (!st.tomorrow) { st.tomorrow = (await fetchDay(addDay(st.ymd, 1))).times; persist(); }
+    } catch (e) { console.error(e); }
+    finally { fetching = false; }
+  }
+
+  /* ---------- sound ---------- */
+  const player = new Audio();
+  player.preload = 'none';
+  let ringing = false, attempt = 0, ctx = null, unlocked = false, primed = false;
+  let snoozeAt = 0, snoozeRing = null, lastRing = null;
+  let banner = { text:'', until:0 };
+
+  const NAMES = { Fajr:'Fajr', Sunrise:'Sunrise', Dhuhr:'Dhuhr', Asr:'Asr', Maghrib:'Maghrib', Isha:'Isha' };
+  const adhanFor = (n) => (n === 'Fajr' ? ['sounds/adhan-fajr.mp3', 'sounds/adhan.mp3'] : ['sounds/adhan.mp3']);
+  const ALARM_FILES = ['sounds/alarm.mp3'];
+
+  function setRinging(v) { ringing = v; render(); }
+  function stopSound() {
+    attempt++;
+    player.onerror = null; player.onended = null;
+    try { player.pause(); player.currentTime = 0; } catch {}
+    setRinging(false);
+  }
+  // onFail(reason): reason is 'blocked' (browser needs a click) or 'missing' (file not found)
+  function playList(list, onFail) {
+    stopSound();
+    player.muted = false;
+    setRinging(true);
+    const files = list.slice();
+    const next = () => {
+      const id = ++attempt;
+      const src = files.shift();
+      if (!src) { setRinging(false); if (onFail) onFail('missing'); return; }
+      player.onerror = () => { if (id === attempt) next(); };
+      player.onended = () => { if (id === attempt) setRinging(false); };
+      player.src = src;
+      player.currentTime = 0;
+      const p = player.play();
+      if (p && p.catch) {
+        p.catch((err) => {
+          if (id !== attempt) return;
+          if (err && err.name === 'NotAllowedError') { setRinging(false); if (onFail) onFail('blocked'); }
+          else next();
+        });
+      }
+    };
+    next();
+  }
+  function beep() {
+    try {
+      ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+      if (ctx.state === 'suspended') ctx.resume();
+      [0, 0.45, 0.9].forEach((delay, i) => {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = 'sine'; o.frequency.value = [523, 660, 784][i];
+        const t0 = ctx.currentTime + delay;
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(0.25, t0 + 0.05);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 1);
+        o.connect(g).connect(ctx.destination);
+        o.start(t0); o.stop(t0 + 1.1);
+      });
+    } catch {}
+  }
+  function notifyUser(text) {
+    try {
+      if ('Notification' in window && Notification.permission === 'granted') new Notification('Namaz Timings', { body: text });
+    } catch {}
+  }
+  function say(text, ms = 90000) { banner = { text, until: Date.now() + ms }; render(); }
+
+  const isUnlocked = () => unlocked || !!(navigator.userActivation && navigator.userActivation.hasBeenActive);
+
+  // play the (muted) alarm file once inside a real gesture so the browser approves this <audio> element for later (Safari needs it)
+  function primeAudio() {
+    if (primed || ringing) return;
+    primed = true;
+    const id = attempt;
+    const finish = () => {
+      if (id === attempt && !ringing) { try { player.pause(); player.currentTime = 0; } catch {} }
+      player.muted = false;
+    };
+    try {
+      player.muted = true;
+      player.src = ALARM_FILES[0];
+      const p = player.play();
+      if (p && p.then) p.then(finish, () => { primed = false; player.muted = false; });
+      else finish();
+    } catch { primed = false; player.muted = false; }
+  }
+
+  // first click/tap/key in THIS window unlocks audio and asks for notification permission
+  function unlock() {
+    if (!unlocked) {
+      unlocked = true;
+      try { ctx = ctx || new (window.AudioContext || window.webkitAudioContext)(); ctx.resume(); } catch {}
+      try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().then(render); } catch {}
+      send({ type: 'hb', u: true });   // tell the app right away that this window can make sound
+    }
+    primeAudio();                      // retried on every gesture until the browser accepts it
+    render();
+  }
+  ['pointerdown', 'pointerup', 'click', 'keydown', 'touchstart', 'touchend'].forEach((ev) => addEventListener(ev, unlock, { passive: true }));
+
+  function ring(n, which, isTest) {
+    lastRing = isTest ? null : { n, which };
+    const text = isTest ? 'Test sound' : (which === 1 ? `${NAMES[n]} time` : `${NAMES[n]}: ${st.delay} min after prayer time`);
+    if (!isTest && !st.notify) { say(`${text} (muted)`, 60000); return; }
+    say(text);
+    playList(which === 1 ? adhanFor(n) : ALARM_FILES, (reason) => {
+      beep();
+      say(reason === 'blocked'
+        ? `${text}: sound is blocked. Click this window once to enable it.`
+        : `${text}: audio file not found, played the bell instead.`);
+    });
+    notifyUser(text);
+  }
+
+  // claim each alarm once (survives reloads of this window)
+  const firedMem = new Set();
+  function claim(key) {
+    if (firedMem.has(key)) return false;
+    firedMem.add(key);
+    const f = store.get('ntp:fired', {});
+    if (f[key]) return false;
+    f[key] = Date.now();
+    const cut = Date.now() - 2 * 864e5;
+    Object.keys(f).forEach((k) => { if (f[k] < cut) delete f[k]; });
+    store.set('ntp:fired', f);
+    return true;
+  }
+
+  /* ---------- the check: compares Date.now() with exact prayer timestamps ---------- */
+  function check() {
+    if (!st || !st.place) return;
+    const now = Date.now();
+    const c = clock(st.place.tz);
+    if (!st.today || st.ymd !== c.ymd || !st.tomorrow) ensureDay();
+
+    if (st.today && st.ymd === c.ymd) {
+      PRAYERS.forEach((n) => {
+        const t = epochOf(st.ymd, st.today[n], st.place.tz);
+        const t2 = t + st.delay * 60000;
+        if (t >= startMs - 1000 && now >= t && now - t <= GRACE_MS && claim(`${st.ymd}:${n}:1`)) ring(n, 1, false);
+        if (t2 >= startMs - 1000 && now >= t2 && now - t2 <= GRACE_MS && claim(`${st.ymd}:${n}:2`)) ring(n, 2, false);
+      });
+    }
+    if (snoozeAt && now >= snoozeAt) {
+      const r = snoozeRing; snoozeAt = 0; snoozeRing = null;
+      if (r) ring(r.n, r.which, false);
+    }
+    render();
+  }
+
+  /* ---------- render ---------- */
+  function nextEvent(now) {
+    const tz = st.place.tz;
+    for (const n of PRAYERS) {
+      const t = epochOf(st.ymd, st.today[n], tz);
+      if (t > now) return { n, t, sec: st.today[n], tomorrow: false };
+    }
+    const times = st.tomorrow || st.today;
+    return { n: 'Fajr', t: epochOf(addDay(st.ymd, 1), times.Fajr, tz), sec: times.Fajr, tomorrow: true };
+  }
+
+  function render() {
+    const hasActivation = isUnlocked();
+    const pill = $('#soundPill');
+    pill.textContent = hasActivation ? 'Sound ready' : 'Tap once to enable sound';
+    pill.classList.toggle('ok', !!hasActivation);
+
+    const mute = $('#mute');
+    mute.textContent = st && !st.notify ? 'Unmute' : 'Mute';
+    mute.classList.toggle('on', !!(st && !st.notify));
+    mute.disabled = !st;
+
+    const test = $('#test');
+    test.textContent = ringing ? 'Stop' : 'Test Sound';
+    test.classList.toggle('ringing', ringing);
+
+    const sn = $('#snooze');
+    sn.textContent = snoozeAt ? 'Cancel snooze' : `Snooze ${SNOOZE_MIN} min`;
+    sn.disabled = !(snoozeAt || (ringing && lastRing));
+
+    const status = $('#status');
+    if (!st || !st.place) {
+      $('#place').textContent = 'Waiting for settings…';
+      status.textContent = 'Open the Namaz Timings app and tap “Keep Alarm Active” to send your city here.';
+      return;
+    }
+    $('#place').textContent = st.place.label;
+
+    const now = Date.now();
+    const c = clock(st.place.tz);
+    if (!st.today || st.ymd !== c.ymd) {
+      $('#name').textContent = '—'; $('#at').innerHTML = '&nbsp;'; $('#count').textContent = '--:--:--';
+      status.className = 'status'; status.textContent = 'Loading prayer times…';
+      return;
+    }
+    const nx = nextEvent(now);
+    const left = Math.max(0, Math.ceil((nx.t - now) / 1000));
+    $('#name').textContent = NAMES[nx.n] + (nx.tomorrow ? ' (tomorrow)' : '');
+    $('#at').textContent = fmt(nx.sec);
+    $('#count').textContent = hms(left);
+    document.title = `${NAMES[nx.n]} ${hms(left)}`;
+
+    let text, alert = false;
+    if (now < banner.until) { text = banner.text; alert = true; }
+    else if (snoozeAt) { const s = Math.max(0, Math.ceil((snoozeAt - now) / 1000)); text = `Snoozed. Rings again in ${Math.floor(s / 60)}:${pad(s % 60)}.`; }
+    else if (!st.notify) text = 'Muted. No sound or notifications will play.';
+    else text = `Adhan at prayer time, second alarm ${st.delay} min later.`;
+    status.className = 'status' + (alert ? ' alert' : '');
+    status.textContent = text;
+
+    let perm = '';
+    try { perm = 'Notification' in window ? Notification.permission : 'unsupported'; } catch {}
+    $('#hint').textContent = perm === 'granted'
+      ? 'Keep this small window open. It rings on time even when the Free4Talk app panel is hidden.'
+      : 'Keep this small window open. Allow notifications when asked, and click once so sound can play.';
+  }
+
+  /* ---------- buttons ---------- */
+  $('#test').addEventListener('click', () => {
+    unlock();
+    if (ringing) { stopSound(); banner.until = 0; render(); return; }
+    snoozeAt = 0; snoozeRing = null;
+    ring('Dhuhr', 1, true);
+  });
+  $('#mute').addEventListener('click', () => {
+    unlock();
+    if (!st) return;
+    st.notify = !st.notify;
+    if (!st.notify) { stopSound(); banner.until = 0; }
+    persist();
+    send({ type: 'notify', value: st.notify });
+    render();
+  });
+  $('#snooze').addEventListener('click', () => {
+    unlock();
+    if (snoozeAt) { snoozeAt = 0; snoozeRing = null; render(); return; }
+    if (!ringing || !lastRing) return;
+    snoozeRing = lastRing;
+    stopSound();
+    banner.until = 0;
+    snoozeAt = Date.now() + SNOOZE_MIN * 60000;
+    render();
+  });
+
+  /* ---------- ticker: a Worker is not throttled like page timers ---------- */
+  let ticks = 0;
+  function tick() { ticks++; check(); if (ticks % 2 === 0) send({ type: 'hb', u: isUnlocked() }); }
+  try {
+    const url = URL.createObjectURL(new Blob(['setInterval(function(){postMessage(1)},1000)'], { type: 'text/javascript' }));
+    const w = new Worker(url);
+    w.onmessage = tick;
+  } catch { setInterval(tick, 1000); }
+  document.addEventListener('visibilitychange', check);
+  addEventListener('focus', check);
+  addEventListener('pagehide', () => send({ type: 'bye' }));
+
+  render();
+  send({ type: 'hello' });   // ask the app for the freshest city, times and toggles
+  send({ type: 'hb', u: isUnlocked() });
+  check();
+})();
+</script>
+</body>
+</html>

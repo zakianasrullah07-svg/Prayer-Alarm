@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0F2623">
+  <title>Namaz Timings</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="app">
+
+    <header class="top">
+      <div class="row">
+        <select id="country" aria-label="Country"></select>
+        <button id="gear" class="icon-btn" type="button" aria-expanded="false" aria-controls="settings" data-i18n-title="settings" title="Settings">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2.2"/><circle cx="8" cy="17" r="2.2"/></svg>
+        </button>
+      </div>
+      <div class="row">
+        <select id="city" aria-label="City"></select>
+        <button id="locate" class="icon-btn" type="button" data-i18n-title="myloc" title="My location">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/><circle cx="12" cy="12" r="7.5"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <section id="search" class="search" hidden>
+      <div class="row">
+        <input id="q" type="search" autocomplete="off" data-i18n-ph="searchPh" placeholder="City name">
+        <button id="closeSearch" class="icon-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <ul id="results"></ul>
+    </section>
+
+    <section id="settings" class="settings" hidden>
+      <label>
+        <span data-i18n="method">Method</span>
+        <select id="method"></select>
+      </label>
+      <label>
+        <span data-i18n="asr">Asr</span>
+        <select id="school">
+          <option value="1" data-i18n="hanafi">Hanafi</option>
+          <option value="0" data-i18n="shafi">Shafi</option>
+        </select>
+      </label>
+      <div class="tests">
+        <button id="testSound" class="chip" type="button" data-i18n="testAdhan">Test adhan</button>
+        <button id="testSound2" class="chip" type="button" data-i18n="testAlarm">Test alarm</button>
+      </div>
+      <label class="switch">
+        <span data-i18n="alert">Alert</span>
+        <input id="notify" type="checkbox" role="switch">
+      </label>
+      <div class="tests">
+        <button id="keepAlarm" class="chip" type="button" data-i18n="keepAlarm">Keep Alarm Active</button>
+      </div>
+      <p id="popNote" class="eyebrow" style="margin:0 0 10px;text-align:start" hidden></p>
+    </section>
+
+    <section class="hero" aria-live="off">
+      <p class="eyebrow" id="nextLabel"></p>
+      <h1 id="nextName">—</h1>
+      <div id="countdown" class="countdown" dir="ltr">--:--:--</div>
+      <p class="at" id="nextAt"></p>
+      <div class="arc" dir="ltr"><svg id="arc" viewBox="0 0 360 132" role="img" aria-label="Day progress"></svg></div>
+    </section>
+
+    <ol id="list" class="list"></ol>
+
+    <footer class="foot">
+      <span id="dates"></span>
+      <span id="status"></span>
+    </footer>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+      <span id="toastText"></span>
+      <button id="toastStop" class="stop" type="button" hidden data-i18n="stop">Stop</button>
+      <button id="toastClose" type="button" aria-label="Close">×</button>
+    </div>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
